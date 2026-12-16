@@ -1,0 +1,15 @@
+[package]
+name = "sipa-plugin-http"
+version = "0.1.1"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+base64 = "0.23.1"
+async-trait = "0.1.92"
+http = "1.6.0"
+reqwest = { version = "0.13.5", features = ["json", "multipart", "form", "query", "stream", "cookies", "gzip", "brotli", "deflate", "zstd", "http3"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sipa-plugin-sdk = { path = "../../core/crates/sipa-plugin-sdk" }
+tokio = { version = "1.54.2", features = ["full"] }

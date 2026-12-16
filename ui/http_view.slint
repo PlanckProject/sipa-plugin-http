@@ -1,0 +1,1047 @@
+import { ThemedCheckBox } from "controls.slint";
+import { ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+
+export struct HttpKvRow {
+    key: string,
+    value: string,
+    locked: bool,
+}
+
+component SolidActionButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> bg: #3b82f6;
+    in property <color> fg: #ffffff;
+    in property <bool> disabled: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    background: ta.pressed ? root.bg.darker(12%) : root.bg;
+    animate background { duration: 100ms; }
+    opacity: root.disabled ? 0.5 : (ta.has-hover ? 0.88 : 1.0);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+        cross-axis-alignment: center;
+        if root.icon.width > 0: Image {
+            width: 16px;
+            height: 16px;
+            source: root.icon;
+            colorize: root.fg;
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.fg;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component RadioPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <color> active-fg: #ffffff;
+    in property <color> active-bg: #3b82f6;
+    in property <color> inactive-bg: transparent;
+    in property <color> hover-bg: #1e232e;
+    in property <color> inactive-fg: #8b949e;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 5px;
+    background: root.selected ? root.active-bg : (ta.has-hover ? root.hover-bg : root.inactive-bg);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 5px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.selected ? root.active-fg : root.inactive-fg;
+            opacity: root.selected ? 1.0 : 0.45;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.selected ? 700 : 500;
+            color: root.selected ? root.active-fg : root.inactive-fg;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component HttpPluginView inherits Rectangle {
+    // Theme palette (resolved from global theme + optional HTTP plugin override)
+    in property <color> theme-surface: #161920;
+    in property <color> theme-surface-alt: #12151b;
+    in property <color> theme-card: #1e232e;
+    in property <color> theme-border: #262c38;
+    in property <color> theme-text: #e6edf3;
+    in property <color> theme-text-muted: #8b949e;
+    in property <color> theme-accent: #3b82f6;
+    private property <color> on-accent: root.theme-accent.to-oklch().lightness > 0.74 ? #051209 : #ffffff;
+    in property <color> theme-accent-bg: #1e2b45;
+    in property <color> plugin-accent: #ef4444;
+
+    background: root.theme-surface;
+
+    // ── Merged Method + URL + Send Bar ─────────────────────────────────
+    in-out property <string> request-name: "";
+    in-out property <string> method: "GET";
+    in-out property <string> url: "";
+    in property <string> url-base: "";
+    in property <string> url-query: "";
+    in property <string> url-fragment: "";
+    in-out property <bool> is-loading: false;
+    property <bool> method-menu-open: false;
+    property <[string]> http-methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "QUERY"];
+
+    pure function method-color(m: string) -> color {
+        if m == "GET" { return #22c55e; }
+        if m == "POST" { return #f59e0b; }
+        if m == "PUT" { return #3b82f6; }
+        if m == "PATCH" { return #a855f7; }
+        if m == "DELETE" { return #ef4444; }
+        if m == "HEAD" { return #14b8a6; }
+        if m == "OPTIONS" { return #ec4899; }
+        if m == "QUERY" { return #06b6d4; }
+        return root.theme-text;
+    }
+
+    // ── Sub-Tab Index (0=Headers, 1=Query, 2=Body, 3=Auth, 4=Tests, 5=Settings)
+    in-out property <int> active-subtab: 0;
+
+    // ── Tab 1: Headers ─────────────────────────────────────────────────
+    in-out property <[HttpKvRow]> headers: [];
+    in property <bool> has-authorization-header: false;
+    in property <bool> has-user-agent-header: false;
+    property <[string]> quick-headers: [
+        "Accept",
+        "Authorization",
+        "User-Agent",
+        "Cache-Control",
+    ];
+
+    pure function is-quick-header-locked(hdr: string) -> bool {
+        return (hdr == "Authorization" && root.has-authorization-header)
+            || (hdr == "User-Agent" && root.has-user-agent-header);
+    }
+
+    // ── Tab 2: Query (starts with 0 rows, no defaults) ─────────────────
+    in-out property <[HttpKvRow]> query-params: [];
+
+    // ── Tab 3: Body ────────────────────────────────────────────────────
+    in-out property <string> body-type: "None";
+    in-out property <string> body-text: "";
+    property <[string]> body-types: [
+        "None",
+        "JSON",
+        "XML",
+        "Text",
+        "Form URL Encoded",
+        "Multipart",
+        "YAML",
+        "Custom",
+    ];
+
+    // ── Tab 4: Auth ────────────────────────────────────────────────────
+    in-out property <string> auth-type: "None";
+    in-out property <string> auth-username: "";
+    in-out property <string> auth-secret: "";
+    in-out property <string> auth-api-key-location: "Header";
+
+    // ── Tab 5: Tests ───────────────────────────────────────────────────
+    in-out property <string> tests-script: "";
+
+    // ── Tab 6: Settings ────────────────────────────────────────────────
+    in-out property <string> protocol: "Auto";
+    in-out property <bool> verify-ssl: true;
+    in-out property <bool> follow-redirects: true;
+    in-out property <bool> encode-url: true;
+
+    // ── Callbacks ──────────────────────────────────────────────────────
+    callback request-name-changed(string);
+    callback method-changed(string);
+    callback url-changed(string);
+    callback send-clicked();
+    callback save-clicked();
+
+    callback add-header(string);
+    callback update-header-key(int, string);
+    callback update-header-value(int, string);
+    callback remove-header(int);
+
+    callback add-query-param();
+    callback update-query-key(int, string);
+    callback update-query-value(int, string);
+    callback remove-query-param(int);
+
+    callback body-type-changed(string);
+    callback body-text-changed(string);
+
+    callback auth-type-changed(string);
+    callback auth-username-changed(string);
+    callback auth-secret-changed(string);
+    callback auth-location-changed(string);
+
+    callback tests-script-changed(string);
+
+    callback protocol-changed(string);
+    callback verify-ssl-changed(bool);
+    callback follow-redirects-changed(bool);
+    callback encode-url-changed(bool);
+
+    VerticalLayout {
+        // ── Top Request Header + Merged Method/URL/Send Bar ────────────
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 16px;
+            padding-bottom: 12px;
+            spacing: 8px;
+
+            // Slim Request Name + Save Row
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    background: root.plugin-accent.transparentize(85%);
+                    border-color: root.plugin-accent.transparentize(45%);
+                    border-width: 1px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "HTTP";
+                            color: root.theme-text;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    text: root.request-name;
+                    placeholder-text: "Untitled HTTP Request";
+                    edited(val) => { root.request-name-changed(val); }
+                }
+
+                SolidActionButton {
+                    icon: @image-url("icons/save.svg");
+                    label: "Save";
+                    height: 32px;
+                    bg: root.theme-card;
+                    fg: root.theme-text;
+                    clicked => { root.save-clicked(); }
+                }
+            }
+
+            // Merged Method Dropdown + URL Input + Send Button
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: root.theme-border;
+                    background: root.theme-surface-alt;
+
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 0px;
+                        cross-axis-alignment: center;
+
+                        // Color-coded HTTP Method Trigger
+                        Rectangle {
+                            width: 102px;
+                            height: 36px;
+                            border-radius: 5px;
+                            background: m-ta.has-hover ? root.theme-card : transparent;
+
+                            m-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.method-menu-open = !root.method-menu-open; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.method;
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    color: root.method-color(root.method);
+                                    vertical-alignment: center;
+                                }
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    source: root.method-menu-open ? @image-url("icons/up.svg") : @image-url("icons/down.svg");
+                                    colorize: root.theme-text-muted;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            height: 20px;
+                            cross-axis-self-alignment: center;
+                            background: root.theme-border;
+                        }
+
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            text <=> root.url;
+                            placeholder-text: "https://api.example.com/v1/resource";
+                            edited(val) => { root.url-changed(val); }
+                            accepted(_) => { root.send-clicked(); }
+                        }
+                    }
+                }
+
+                SolidActionButton {
+                    icon: @image-url("icons/send.svg");
+                    label: root.is-loading ? "Sending..." : "Send";
+                    height: 40px;
+                    bg: root.theme-accent;
+                    fg: root.on-accent;
+                    disabled: root.is-loading;
+                    clicked => { root.send-clicked(); }
+                }
+            }
+
+            // Highlighted URL query strip when the Query tab is active
+            if root.active-subtab == 1 && root.url-query != "": Rectangle {
+                height: 26px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: root.theme-accent.transparentize(65%);
+                background: root.theme-surface-alt;
+                clip: true;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 0px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: root.url-base;
+                        font-family: "Consolas";
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 20px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 4px;
+                        background: root.theme-accent.transparentize(78%);
+                        border-width: 1px;
+                        border-color: root.theme-accent.transparentize(45%);
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: root.url-query;
+                                font-family: "Consolas";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: root.theme-accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.url-fragment != "": Text {
+                        text: root.url-fragment;
+                        font-family: "Consolas";
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Inline color-coded HTTP method strip when open
+            if root.method-menu-open: Rectangle {
+                height: 34px;
+                border-radius: 6px;
+                background: root.theme-surface-alt;
+
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 4px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    for m in root.http-methods: Rectangle {
+                        height: 26px;
+                        border-radius: 5px;
+                        background: m == root.method ? root.theme-accent-bg : (mi-ta.has-hover ? root.theme-card : transparent);
+
+                        mi-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.method = m;
+                                root.method-menu-open = false;
+                                root.method-changed(m);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: m;
+                                font-size: 12px;
+                                font-weight: 800;
+                                color: root.method-color(m);
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Underline Sub-Tab Bar ──────────────────────────────────────
+        Rectangle {
+            height: 34px;
+            background: root.theme-surface;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: root.theme-border;
+            }
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: root.width < 640px ? 4px : 10px;
+                alignment: start;
+
+                for tab-label[tidx] in ["Headers", "Query", "Body", "Auth", "Tests", "Settings"]: Rectangle {
+                    height: 34px;
+                    background: st-ta.has-hover ? root.theme-card : transparent;
+
+                    st-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.active-subtab = tidx; }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: root.width < 640px ? 3px : 8px;
+                        padding-right: root.width < 640px ? 3px : 8px;
+                        spacing: 5px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: tab-label;
+                            font-size: 13px;
+                            font-weight: tidx == root.active-subtab ? 600 : 500;
+                            color: tidx == root.active-subtab ? root.theme-text : (st-ta.has-hover ? root.theme-text : root.theme-text-muted);
+                            vertical-alignment: center;
+                        }
+                        if tidx == 0 && root.headers.length > 0: Rectangle {
+                            height: 16px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 8px;
+                            background: root.theme-accent-bg;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.headers.length + "";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.theme-accent;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        if tidx == 1 && root.query-params.length > 0: Rectangle {
+                            height: 16px;
+                            cross-axis-self-alignment: center;
+                            border-radius: 8px;
+                            background: root.theme-accent-bg;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.query-params.length + "";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.theme-accent;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Active 2px bottom indicator
+                    if tidx == root.active-subtab: Rectangle {
+                        y: parent.height - 2px;
+                        width: 100%;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: root.plugin-accent;
+                    }
+                }
+            }
+        }
+
+        // ── Full-Bleed Sub-Tab Body ────────────────────────────────────
+        Rectangle {
+            vertical-stretch: 1;
+            background: root.theme-surface;
+
+            // ── TAB 0: HEADERS ─────────────────────────────────────────
+            if root.active-subtab == 0: VerticalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    SolidActionButton {
+                        icon: @image-url("icons/plus.svg");
+                        label: "Add Header";
+                        height: 28px;
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => { root.add-header(""); }
+                    }
+
+                    for hdr in root.quick-headers: Rectangle {
+                        property <bool> added: root.is-quick-header-locked(hdr);
+                        height: 28px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: root.theme-border;
+                        opacity: self.added ? 0.48 : 1.0;
+                        background: self.added ? root.theme-surface-alt : (qh-ta.pressed ? root.theme-card.darker(10%) : (qh-ta.has-hover ? root.theme-card : root.theme-surface-alt));
+
+                        qh-ta := TouchArea {
+                            enabled: !parent.added;
+                            mouse-cursor: parent.added ? default : pointer;
+                            clicked => { root.add-header(hdr); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 10px;
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("icons/plus.svg");
+                                colorize: root.theme-text-muted;
+                            }
+                            Text {
+                                text: hdr;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: root.theme-text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "KEY"; font-size: 11px; font-weight: 600; color: root.theme-text-muted; letter-spacing: 0.6px; vertical-alignment: center; }
+                    Text { horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; text: "VALUE"; font-size: 11px; font-weight: 600; color: root.theme-text-muted; letter-spacing: 0.6px; vertical-alignment: center; }
+                    Rectangle { width: 32px; }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        if root.headers.length == 0: Text {
+                            text: "Add a header or click a quick header above to get started.";
+                            font-size: 12px;
+                            color: root.theme-text-muted;
+                        }
+
+                        for row[idx] in root.headers: HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 32px;
+                                text: row.key;
+                                placeholder-text: "Header name";
+                                read-only: row.locked;
+                                enabled: !row.locked;
+                                edited(val) => { root.update-header-key(idx, val); }
+                            }
+
+                            LineEdit {
+                                horizontal-stretch: 2;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 32px;
+                                text: row.value;
+                                placeholder-text: "Header value";
+                                read-only: row.locked;
+                                enabled: !row.locked;
+                                edited(val) => { root.update-header-value(idx, val); }
+                            }
+
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                cross-axis-self-alignment: center;
+                                border-radius: 5px;
+                                background: row.locked ? root.theme-surface-alt : (del-h.has-hover ? #ef4444 : root.theme-card);
+                                del-h := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: !row.locked;
+                                    clicked => { root.remove-header(idx); }
+                                }
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    source: row.locked ? @image-url("icons/lock.svg") : @image-url("icons/trash.svg");
+                                    colorize: row.locked ? root.theme-text-muted : (del-h.has-hover ? #ffffff : root.theme-text-muted);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── TAB 1: QUERY (Auto-synced with URL) ────────────────────
+            if root.active-subtab == 1: VerticalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    SolidActionButton {
+                        icon: @image-url("icons/plus.svg");
+                        label: "Add Param";
+                        height: 28px;
+                        bg: root.theme-accent;
+                        fg: root.on-accent;
+                        clicked => { root.add-query-param(); }
+                    }
+                    Text {
+                        text: "Auto-synced with request URL";
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-width: 1px;
+                    border-color: root.theme-border;
+                    border-radius: 6px;
+                    background: root.theme-surface-alt;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+
+                        Rectangle {
+                            height: 28px;
+                            background: root.theme-card;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    text: "KEY";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.theme-text-muted;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 2;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    text: "VALUE";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.theme-text-muted;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { width: 32px; }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: root.theme-border;
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding: 8px;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                alignment: start;
+
+                                if root.query-params.length == 0: Text {
+                                    text: "No query parameters. Type ?key=value in the URL or click Add Param.";
+                                    font-size: 12px;
+                                    color: root.theme-text-muted;
+                                }
+
+                                for row[idx] in root.query-params: HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        height: 32px;
+                                        text: row.key;
+                                        placeholder-text: "Parameter key";
+                                        edited(val) => { root.update-query-key(idx, val); }
+                                    }
+
+                                    LineEdit {
+                                        horizontal-stretch: 2;
+                                        min-width: 0px;
+                                        preferred-width: 0px;
+                                        height: 32px;
+                                        text: row.value;
+                                        placeholder-text: "Parameter value";
+                                        edited(val) => { root.update-query-value(idx, val); }
+                                    }
+
+                                    Rectangle {
+                                        width: 32px;
+                                        height: 32px;
+                                        cross-axis-self-alignment: center;
+                                        border-radius: 5px;
+                                        background: del-q.has-hover ? #ef4444 : root.theme-card;
+                                        del-q := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.remove-query-param(idx); }
+                                        }
+                                        Image {
+                                            width: 16px;
+                                            height: 16px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/trash.svg");
+                                            colorize: del-q.has-hover ? #ffffff : root.theme-text-muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── TAB 2: BODY (Radio Pills + Content-Type Lock) ──────────
+            if root.active-subtab == 2: VerticalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.theme-border;
+                    background: root.theme-surface-alt;
+
+                    HorizontalLayout {
+                        padding: 4px;
+                        spacing: 4px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+
+                        for btype in root.body-types: RadioPill {
+                            label: btype;
+                            selected: root.body-type == btype;
+                            active-bg: root.theme-accent;
+                            active-fg: root.on-accent;
+                            hover-bg: root.theme-card;
+                            inactive-fg: root.theme-text-muted;
+                            clicked => { root.body-type-changed(btype); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.body-type == "None"
+                        ? "This request does not have a body."
+                        : (root.body-type == "Custom"
+                            ? "Custom body: Content-Type header in Headers is editable."
+                            : "Content-Type header is auto-set and locked for " + root.body-type + ".");
+                    font-size: 12px;
+                    color: root.body-type == "Custom" ? root.theme-accent : root.theme-text-muted;
+                }
+
+                if root.body-type != "None": TextEdit {
+                    vertical-stretch: 1;
+                    text: root.body-text;
+                    font-size: 12px;
+                    edited(val) => { root.body-text-changed(val); }
+                }
+            }
+
+            // ── TAB 3: AUTH ────────────────────────────────────────────
+            if root.active-subtab == 3: ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalLayout {
+                    padding: 14px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: 130px;
+                            text: "Auth Type";
+                            font-size: 12px;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 220px;
+                            model: ["None", "Basic", "Bearer", "API Key", "OAuth 2.0", "Custom Header"];
+                            current-value: root.auth-type;
+                            selected(val) => {
+                                root.auth-type = val;
+                                root.auth-type-changed(val);
+                            }
+                        }
+                    }
+
+                    if root.auth-type == "None": Text {
+                        text: "This request does not use authentication. Choose an Auth Type above to configure credentials.";
+                        font-size: 12px;
+                        color: root.theme-text-muted;
+                    }
+
+                    if root.auth-type == "Basic" || root.auth-type == "API Key" || root.auth-type == "Custom Header": HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: 130px;
+                            text: root.auth-type == "Basic" ? "Username" : (root.auth-type == "API Key" ? "Key Name" : "Header Name");
+                            font-size: 12px;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text: root.auth-username;
+                            edited(val) => { root.auth-username-changed(val); }
+                        }
+                    }
+
+                    if root.auth-type != "None": HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: 130px;
+                            text: root.auth-type == "Basic" ? "Password" : (root.auth-type == "Bearer" || root.auth-type == "OAuth 2.0" ? "Token" : "Value");
+                            font-size: 12px;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text: root.auth-secret;
+                            input-type: InputType.password;
+                            edited(val) => { root.auth-secret-changed(val); }
+                        }
+                    }
+
+                    if root.auth-type == "API Key": HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: 130px;
+                            text: "Add To";
+                            font-size: 12px;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 180px;
+                            model: ["Header", "Query"];
+                            current-value: root.auth-api-key-location;
+                            selected(val) => {
+                                root.auth-api-key-location = val;
+                                root.auth-location-changed(val);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── TAB 4: TESTS ───────────────────────────────────────────
+            if root.active-subtab == 4: VerticalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                Text {
+                    text: "Post-response assertions (one assertion per line, e.g. status == 200)";
+                    font-size: 12px;
+                    color: root.theme-text-muted;
+                }
+
+                TextEdit {
+                    vertical-stretch: 1;
+                    text: root.tests-script;
+                    font-size: 12px;
+                    edited(val) => { root.tests-script-changed(val); }
+                }
+            }
+
+            // ── TAB 5: SETTINGS ────────────────────────────────────────
+            if root.active-subtab == 5: ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalLayout {
+                    padding: 14px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        Text {
+                            width: 170px;
+                            text: "HTTP Protocol";
+                            font-size: 12px;
+                            color: root.theme-text;
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            width: 180px;
+                            model: ["Auto", "HTTP/1.1", "HTTP/1.0", "HTTP/2", "HTTP/3"];
+                            current-value: root.protocol;
+                            selected(val) => {
+                                root.protocol = val;
+                                root.protocol-changed(val);
+                            }
+                        }
+                    }
+
+                    ThemedCheckBox {
+                        accent: root.theme-accent;
+                        foreground: root.theme-text;
+                        text: "Verify SSL / TLS Certificates";
+                        checked: root.verify-ssl;
+                        toggled => { root.verify-ssl-changed(self.checked); }
+                    }
+
+                    ThemedCheckBox {
+                        accent: root.theme-accent;
+                        foreground: root.theme-text;
+                        text: "Follow Redirects (Follow Route)";
+                        checked: root.follow-redirects;
+                        toggled => { root.follow-redirects-changed(self.checked); }
+                    }
+
+                    ThemedCheckBox {
+                        accent: root.theme-accent;
+                        foreground: root.theme-text;
+                        text: "Encode URL Automatically";
+                        checked: root.encode-url;
+                        toggled => { root.encode-url-changed(self.checked); }
+                    }
+                }
+            }
+        }
+    }
+}
