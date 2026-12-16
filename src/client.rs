@@ -253,7 +253,8 @@ impl HttpClient {
         map.insert(USER_AGENT, ua_val);
 
         // Content-Type (explicit or inferred from body, except multipart which needs auto-boundary)
-        let effective_ct = if matches!(request.body, RequestBody::Multipart(_)) {
+        let multipart = matches!(request.body, RequestBody::Multipart(_));
+        let effective_ct = if multipart {
             None
         } else {
             request
@@ -274,6 +275,9 @@ impl HttpClient {
 
         // Caller-provided headers (overwrite defaults if duplicate key)
         for (name, value) in &request.headers {
+            if multipart && name == CONTENT_TYPE {
+                continue;
+            }
             map.insert(name.clone(), value.clone());
         }
 
@@ -455,6 +459,7 @@ fn decode_response_body(bytes: &[u8], content_type: Option<&ContentType>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::MultipartField;
     use http::Method;
 
     #[test]
@@ -479,6 +484,31 @@ mod tests {
         assert_eq!(
             ContentType::from_mime("application/vnd.api+json"),
             ContentType::Custom("application/vnd.api+json".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn multipart_uses_only_the_encoder_generated_content_type() {
+        let client = HttpClient::new();
+        let req = HttpRequest::post("http://localhost/upload")
+            .try_with_header("Content-Type", "multipart/form-data")
+            .unwrap()
+            .with_multipart(vec![MultipartField::text("name", "sample")]);
+        let builder = reqwest::Client::new()
+            .post(&req.url)
+            .headers(client.build_headers(&req).unwrap());
+        let request = client
+            .apply_body(builder, &req.body)
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let headers = request.headers();
+        assert_eq!(headers.get_all(CONTENT_TYPE).iter().count(), 1);
+        assert!(
+            headers[CONTENT_TYPE]
+                .as_bytes()
+                .starts_with(b"multipart/form-data; boundary=")
         );
     }
 
