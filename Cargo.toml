@@ -11,5 +11,5 @@ http = "1.6.0"
 reqwest = { version = "0.13.5", features = ["json", "multipart", "form", "query", "stream", "cookies", "gzip", "brotli", "deflate", "zstd", "http3"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sipa-plugin-sdk = { path = "../../core/crates/sipa-plugin-sdk" }
+sipa-plugin-sdk = "0.0.1"
 tokio = { version = "1.54.2", features = ["full"] }
